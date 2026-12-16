@@ -1,11 +1,15 @@
 # VSCtoPDF – Code zu DIN-A4 PDF Konverter & Direktdruck für macOS
 
-**VSCtoPDF** ist eine native macOS-Anwendung (mit modernem PySide6-Interface und gestochen scharfen SVG-Vektoricons), mit der Sie einzelne Quellcodedateien (`.html`, `.css`, `.py`, `.js`, `.ts`, `.json`, etc.) oder ganze Projektordner per Drag & Drop oder Dateidialog einfügen, automatisch als formatierte DIN-A4 PDF-Dokumente exportieren und anschließend selektiv über die installierten Mac-Drucker ausdrucken können.
+**VSCtoPDF** ist eine native macOS-Anwendung (mit modernem PySide6-Interface und gestochen scharfen SVG-Vektoricons), mit der Sie einzelne Quellcode- oder PDF-Dateien (`.html`, `.css`, `.py`, `.js`, `.ts`, `.json`, `.pdf`, etc.) sowie ganze Projektordner per Drag & Drop oder Dateidialog einfügen, Code-Dateien automatisch als formatierte DIN-A4 PDF-Dokumente exportieren, Formate per Toggle-Filter ein- und ausblenden und anschließend selektiv über die installierten Mac-Drucker ausdrucken können.
 
 ---
 
 ## 🌟 Highlights & Funktionen
 
+- **Direkte PDF-Unterstützung (ab v1.2.0):**
+  Bereits vorhandene `.pdf`-Dateien werden beim Einfügen von Dateien oder Ordnern (inklusive Drag & Drop) direkt erkannt, inklusive Seitenzahl angezeigt und können ohne erneute Konvertierung sofort gedruckt oder in der Vorschau geöffnet werden – ideal, um zu einem späteren Zeitpunkt ausschließlich fertige PDFs zu drucken.
+- **Interaktive Dateiformat-Toggles (Filter):**
+  Über übersichtliche Toggle-Schalter oberhalb der Tabelle lässt sich jederzeit festlegen, welche Dateiformate (`PDF`, `PY`, `HTML`, `CSS`, etc.) angezeigt und verarbeitet werden sollen. Schnellaktionen für **„Alle ein“**, **„Nur PDF“** und **„Ohne PDF“** ermöglichen ein sofortiges Umschalten; die Auswahl wird dauerhaft gespeichert.
 - **Native macOS App & Installation:**
   Kann als echte macOS-App direkt nach `/Applications` (Programme) installiert werden. Startet aus Spotlight, Launchpad und dem Finder ohne Terminal.
 - **Reine SVG-Vektoricons:**
@@ -70,15 +74,18 @@ start.command
    - **Duplex / Kopien:** Wählen Sie, ob beidseitig gedruckt werden soll und wie viele Kopien benötigt werden.
    - **Farbschema:** Wählen Sie ein Syntax-Farbschema (z. B. `friendly` für augenfreundlichen Druck auf weißem Papier oder `bw` für Schwarz-Weiß).
 2. **Dateien oder Ordner hinzufügen:**
-   - Ziehen Sie Dateien oder Ordner einfach per **Drag & Drop** in die Tabelle.
+   - Ziehen Sie Dateien oder Ordner einfach per **Drag & Drop** in die Tabelle (Code-Dateien und vorhandene `.pdf`-Dateien werden automatisch erkannt).
    - Alternativ klicken Sie auf **`Dateien hinzufügen...`** oder **`Ordner hinzufügen...`**.
-3. **Konvertieren:**
+3. **Dateiformate über Toggles filtern (optional):**
+   - Nutzen Sie die Toggle-Schalter unter **„Dateiformate anzeigen (Toggles)“**, um einzelne Formate (`PDF`, `PY`, `HTML`, `CSS`, etc.) gezielt ein- oder auszublenden.
+   - Mit **`Nur PDF`**, **`Ohne PDF`** oder **`Alle ein`** wechseln Sie mit einem Klick zwischen reinem PDF-Druckmodus und Code-Ansicht.
+4. **Konvertieren:**
    - Klicken Sie auf **`Alle Dateien als DIN-A4 PDF konvertieren`**.
-   - Die PDFs werden im jeweiligen Originalordner erstellt und die Seitenzahlen ermittelt.
-4. **Auswählen & Drucken:**
+   - Die PDFs werden für alle aktuell sichtbaren Code-Dateien im jeweiligen Originalordner erstellt; bereits vorhandene `.pdf`-Dateien werden dabei automatisch übersprungen.
+5. **Auswählen & Drucken:**
    - In der ersten Spalte (`Drucken`) können Sie einzelne Dateien per Klick an- oder abwählen.
-   - Nutzen Sie **`Alle auswählen`** oder **`Auswahl aufheben`**.
-   - Klicken Sie auf **`PDFs drucken`**, um die gewählten Dokumente direkt an den Drucker zu senden.
+   - Nutzen Sie **`Alle auswählen`** oder **`Auswahl aufheben`** (wirkt jeweils auf die aktuell sichtbaren Formate).
+   - Klicken Sie auf **`PDFs drucken`**, um die gewählten Dokumente direkt an den Drucker zu senden (doppelte PDF-Pfade werden automatisch dedupliziert).
    - Vorabkontrolle: Doppelklick auf eine Zeile oder **`In Vorschau öffnen`** öffnet das PDF in der macOS Vorschau.
 
 ---
@@ -131,6 +138,7 @@ VSCtoPDF/
 │       ├── select_all.svg
 │       ├── deselect_all.svg
 │       ├── file_code.svg
+│       ├── file_pdf.svg
 │       ├── menu.svg
 │       ├── github.svg
 │       ├── changelog.svg

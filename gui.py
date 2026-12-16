@@ -6,16 +6,17 @@ Ermöglicht Drag & Drop, Konvertierung in DIN-A4 PDF und selektiven Direktdruck.
 import os
 import sys
 import subprocess
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 
-from PySide6.QtCore import Qt, QSize, QThread, Signal, QUrl
-from PySide6.QtGui import QIcon, QAction, QDesktopServices, QKeySequence
+import pypdf
+from PySide6.QtCore import Qt, QSize, QThread, Signal, QUrl, QRect, QPoint, QSettings
+from PySide6.QtGui import QIcon, QAction, QDesktopServices, QKeySequence, QPainter, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem, QPushButton, QLineEdit, QComboBox,
     QSpinBox, QCheckBox, QProgressBar, QLabel, QHeaderView, QMenu,
     QFileDialog, QMessageBox, QGroupBox, QAbstractItemView, QDialog,
-    QTabWidget, QTextEdit
+    QTabWidget, QTextEdit, QLayout, QSizePolicy
 )
 
 from converter import convert_code_file_to_pdf
@@ -76,6 +77,14 @@ IGNORED_EXTS = {
 }
 
 
+def is_pdf_file(filepath: str) -> bool:
+    """Prüft, ob es sich um eine reguläre PDF-Datei handelt."""
+    basename = os.path.basename(filepath)
+    if basename.startswith("."):
+        return False
+    return os.path.splitext(filepath)[1].lower() == ".pdf"
+
+
 def is_text_or_code_file(filepath: str) -> bool:
     basename = os.path.basename(filepath)
     if basename.startswith(".") and not basename.startswith(".env"):
@@ -95,15 +104,227 @@ def is_text_or_code_file(filepath: str) -> bool:
         return False
 
 
-def scan_directory(dir_path: str) -> List[str]:
+def is_supported_file(filepath: str, include_pdfs: bool = True) -> bool:
+    """Prüft, ob eine Datei in der GUI unterstützt wird (Code/Text sowie optional PDF)."""
+    if include_pdfs and is_pdf_file(filepath):
+        return True
+    return is_text_or_code_file(filepath)
+
+
+def get_file_format_key(filepath: str) -> str:
+    """Liefert den einheitlichen Format-Schlüssel einer Datei (z.B. 'PDF', 'PY', 'TEXT')."""
+    ext = os.path.splitext(filepath)[1].lower()
+    return ext[1:].upper() if ext else "TEXT"
+
+
+def get_pdf_page_count(pdf_path: str) -> str:
+    """Liest die Seitenzahl einer bestehenden PDF-Datei aus."""
+    try:
+        reader = pypdf.PdfReader(pdf_path)
+        return str(len(reader.pages))
+    except Exception:
+        return "Ja"
+
+
+def scan_directory(dir_path: str, include_pdfs: bool = False) -> List[str]:
     found_files = []
     for root, dirs, files in os.walk(dir_path):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in IGNORED_DIRS]
-        for f in files:
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in IGNORED_DIRS)
+        for f in sorted(files):
             fp = os.path.join(root, f)
-            if is_text_or_code_file(fp):
+            if is_supported_file(fp, include_pdfs=include_pdfs):
                 found_files.append(fp)
     return found_files
+
+
+class FlowLayout(QLayout):
+    """Responsives Flow-Layout für dynamische Format-Toggle-Chips."""
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 6):
+        super().__init__(parent)
+        self.setContentsMargins(margin, margin, margin, margin)
+        self._spacing = spacing
+        self._items = []
+
+    def __del__(self):
+        item = self.takeAt(0)
+        while item:
+            item = self.takeAt(0)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientations(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):
+        return self.minimumSize()
+
+    def minimumSize(self):
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        m = self.contentsMargins()
+        size += QSize(m.left() + m.right(), m.top() + m.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        m = self.contentsMargins()
+        effective = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+
+        for item in self._items:
+            sz = item.sizeHint()
+            next_x = x + sz.width() + self._spacing
+            if next_x - self._spacing > effective.right() and line_height > 0:
+                x = effective.x()
+                y += line_height + self._spacing
+                next_x = x + sz.width() + self._spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), sz))
+            x = next_x
+            line_height = max(line_height, sz.height())
+
+        return y + line_height - rect.y() + m.bottom()
+
+
+class FormatToggleChip(QWidget):
+    """Klickbarer macOS-artiger Toggle-Chip für ein Dateiformat (z. B. PDF, PY, HTML)."""
+
+    toggled = Signal(str, bool)
+
+    def __init__(self, format_key: str, count: int = 0, checked: bool = True, parent=None):
+        super().__init__(parent)
+        self.format_key = format_key
+        self.count = count
+        self._checked = checked
+        self._hovered = False
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.setToolTip(
+            f"Dateiformat {format_key}: {'sichtbar' if checked else 'ausgeblendet'} "
+            f"(Klicken zum Umschalten)"
+        )
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, checked: bool):
+        if self._checked != checked:
+            self._checked = checked
+            self.setToolTip(
+                f"Dateiformat {self.format_key}: {'sichtbar' if checked else 'ausgeblendet'} "
+                f"(Klicken zum Umschalten)"
+            )
+            self.update()
+
+    def _label_text(self) -> str:
+        return f"{self.format_key} ({self.count})" if self.count > 0 else self.format_key
+
+    def sizeHint(self) -> QSize:
+        font = QFont(self.font())
+        font.setPointSize(11)
+        font.setBold(True)
+        from PySide6.QtGui import QFontMetrics
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(self._label_text())
+        # Links Padding (8) + Switch (26) + Gap (7) + Text + Rechts Padding (10)
+        return QSize(8 + 26 + 7 + text_w + 10, 26)
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.setChecked(not self._checked)
+            self.toggled.emit(self.format_key, self._checked)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        is_pdf = (self.format_key == "PDF")
+
+        if self._checked:
+            accent = QColor("#ef4444") if is_pdf else QColor("#22c55e")
+            bg = QColor(accent.red(), accent.green(), accent.blue(), 42 if self._hovered else 28)
+            border = QColor(accent.red(), accent.green(), accent.blue(), 170 if self._hovered else 120)
+            track = QColor("#22c55e")
+        else:
+            bg = QColor(148, 163, 184, 34 if self._hovered else 18)
+            border = QColor(148, 163, 184, 130 if self._hovered else 75)
+            track = QColor("#64748b")
+
+        p.setBrush(bg)
+        p.setPen(border)
+        p.drawRoundedRect(rect, 12, 12)
+
+        # Toggle-Switch-Kapsel (26x14)
+        sw_x = 8
+        sw_y = (self.height() - 14) // 2
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(sw_x, sw_y, 26, 14, 7, 7)
+
+        # Knob (10x10)
+        knob_x = sw_x + 14 if self._checked else sw_x + 2
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(knob_x, sw_y + 2, 10, 10)
+
+        # Format-Text
+        font = QFont(self.font())
+        font.setPointSize(11)
+        font.setBold(self._checked)
+        p.setFont(font)
+
+        if self._checked:
+            text_color = self.palette().color(self.foregroundRole())
+        else:
+            text_color = QColor("#94a3b8")
+        p.setPen(text_color)
+
+        text_rect = QRect(sw_x + 26 + 7, 0, self.width() - (sw_x + 26 + 15), self.height())
+        p.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, self._label_text())
 
 
 class ConversionWorker(QThread):
@@ -227,6 +448,8 @@ class AboutChangelogDialog(QDialog):
 
 #### Hauptfunktionen:
 - **DIN-A4 PDF-Konvertierung:** Quellcodedateien (.py, .html, .css, .js, .ts, .json, etc.) mit Syntax-Highlighting und Zeilenumbruch.
+- **Direkte PDF-Unterstützung:** Bestehende PDF-Dateien werden beim Hinzufügen von Dateien oder Ordnern direkt erkannt und können ohne erneute Konvertierung gedruckt werden.
+- **Format-Toggles (Filter):** Über interaktive Toggles lässt sich flexibel steuern, welche Dateiformate angezeigt und verarbeitet werden.
 - **Kopfzeile:** Automatische Anzeige des vollständigen Ordnerpfads und des Dateinamens.
 - **Fußzeile:** Frei wählbares Wort (links) und exakte Nummerierung `Seite X/Gesamte Seiten` (rechts).
 - **Direktdruck auf macOS:** Direkte CUPS-Anbindung (`lp`) mit Druckerauswahl, Duplex-Option und Kopienanzahl.
@@ -257,9 +480,17 @@ class VSCtoPDFMainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION} – Code zu DIN-A4 PDF & Direktdruck")
         self.setWindowIcon(get_icon("app_icon.svg"))
-        self.resize(1080, 720)
-        self.setMinimumSize(880, 520)
+        self.resize(1100, 760)
+        self.setMinimumSize(880, 560)
         self.setAcceptDrops(True)
+
+        self.settings = QSettings("mrgoldsmitt", "VSCtoPDF")
+        saved_disabled = self.settings.value("filter/disabled_formats", [])
+        if isinstance(saved_disabled, str):
+            saved_disabled = [saved_disabled] if saved_disabled else []
+        self.disabled_formats: Set[str] = {str(x).upper() for x in (saved_disabled or []) if x}
+        self._auto_hide_new_non_pdf: bool = False
+        self.format_chips: Dict[str, FormatToggleChip] = {}
 
         self.file_items: Dict[str, Dict[str, Any]] = {}
         self.worker: Optional[QThread] = None
@@ -267,6 +498,7 @@ class VSCtoPDFMainWindow(QMainWindow):
         self.setup_ui()
         self.setup_menu()
         self.load_printers()
+        self.rebuild_format_toggles()
 
     def setup_menu(self):
         menu_bar = self.menuBar()
@@ -488,6 +720,50 @@ class VSCtoPDFMainWindow(QMainWindow):
         main_layout.addLayout(btn_bar)
 
         # -------------------------------------------------------------------
+        # 2b. Dateiformat-Toggles (Filter)
+        # -------------------------------------------------------------------
+        self.filter_group = QGroupBox("Dateiformate anzeigen (Toggles)")
+        filter_layout = QVBoxLayout(self.filter_group)
+        filter_layout.setContentsMargins(10, 8, 10, 8)
+        filter_layout.setSpacing(6)
+
+        filter_top = QHBoxLayout()
+        filter_top.setSpacing(6)
+
+        self.btn_filter_all = QPushButton("Alle ein")
+        self.btn_filter_all.setToolTip("Alle Dateiformate anzeigen")
+        self.btn_filter_all.clicked.connect(self.enable_all_formats)
+
+        self.btn_filter_only_pdf = QPushButton("Nur PDF")
+        self.btn_filter_only_pdf.setToolTip("Nur PDF-Dateien anzeigen (alle anderen Formate ausblenden)")
+        self.btn_filter_only_pdf.clicked.connect(self.show_only_pdf_format)
+
+        self.btn_filter_no_pdf = QPushButton("Ohne PDF")
+        self.btn_filter_no_pdf.setToolTip("PDF-Dateien ausblenden und nur Code-/Textdateien anzeigen")
+        self.btn_filter_no_pdf.clicked.connect(self.hide_pdf_format)
+
+        for b in (self.btn_filter_all, self.btn_filter_only_pdf, self.btn_filter_no_pdf):
+            b.setStyleSheet("padding: 3px 9px; font-size: 11px;")
+
+        self.lbl_filter_summary = QLabel("Alle Formate aktiv")
+        self.lbl_filter_summary.setStyleSheet("color: #64748b; font-size: 11px;")
+
+        filter_top.addWidget(self.btn_filter_all)
+        filter_top.addWidget(self.btn_filter_only_pdf)
+        filter_top.addWidget(self.btn_filter_no_pdf)
+        filter_top.addSpacing(10)
+        filter_top.addWidget(self.lbl_filter_summary)
+        filter_top.addStretch()
+        filter_layout.addLayout(filter_top)
+
+        self.filter_flow_widget = QWidget()
+        self.filter_flow_widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
+        self.filter_flow_layout = FlowLayout(self.filter_flow_widget, margin=0, spacing=6)
+        filter_layout.addWidget(self.filter_flow_widget)
+
+        main_layout.addWidget(self.filter_group)
+
+        # -------------------------------------------------------------------
         # 3. Datei-Tabelle mit frei anpassbaren Spaltenbreiten
         # -------------------------------------------------------------------
         self.table = QTableWidget(0, 8)
@@ -509,7 +785,7 @@ class VSCtoPDFMainWindow(QMainWindow):
         self.table.setColumnWidth(3, 140)  # Ordner-Name
         self.table.setColumnWidth(4, 250)  # Ordner-Pfad (vollständig sichtbar & vergrößerbar)
         self.table.setColumnWidth(5, 65)   # Seiten
-        self.table.setColumnWidth(6, 110)  # Status
+        self.table.setColumnWidth(6, 125)  # Status
         self.table.setColumnWidth(7, 240)  # PDF-Pfad
 
         self.table.itemClicked.connect(self.on_table_item_clicked)
@@ -517,7 +793,7 @@ class VSCtoPDFMainWindow(QMainWindow):
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self.show_context_menu)
 
-        main_layout.addWidget(self.table)
+        main_layout.addWidget(self.table, 1)
 
         # -------------------------------------------------------------------
         # 4. Konvertierungsleiste
@@ -641,15 +917,15 @@ class VSCtoPDFMainWindow(QMainWindow):
     def add_files_dialog(self):
         files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Code-Dateien auswählen",
+            "Code- & PDF-Dateien auswählen",
             "",
-            "Alle Dateien (*.*);;Python (*.py);;Web (*.html *.css *.js *.ts);;JSON / YAML (*.json *.yaml *.yml)"
+            "Alle unterstützten Dateien (*.*);;PDF-Dateien (*.pdf);;Python (*.py);;Web (*.html *.css *.js *.ts);;JSON / YAML (*.json *.yaml *.yml)"
         )
         if files:
             self.add_paths(files)
 
     def add_folder_dialog(self):
-        folder = QFileDialog.getExistingDirectory(self, "Ordner mit Code-Dateien auswählen")
+        folder = QFileDialog.getExistingDirectory(self, "Ordner mit Code- oder PDF-Dateien auswählen")
         if folder:
             self.add_paths([folder])
 
@@ -658,28 +934,42 @@ class VSCtoPDFMainWindow(QMainWindow):
         for p in paths:
             p = os.path.abspath(p)
             if os.path.isdir(p):
-                for f in scan_directory(p):
+                for f in scan_directory(p, include_pdfs=True):
                     if self._add_single_file(f):
                         added += 1
             elif os.path.isfile(p):
-                if is_text_or_code_file(p):
+                if is_supported_file(p, include_pdfs=True):
                     if self._add_single_file(p):
                         added += 1
-        self.update_selection_label()
-        self.lbl_status.setText(f"{len(self.file_items)} Datei(en) in der Liste ({added} neu hinzugefügt).")
+
+        self.rebuild_format_toggles()
+        self.apply_format_filter()
+        self._update_status_after_change(added=added)
 
     def _add_single_file(self, file_path: str) -> bool:
         if file_path in self.file_items:
             return False
 
-        ext = os.path.splitext(file_path)[1].lower()
-        type_str = ext[1:].upper() if ext else "TEXT"
+        is_pdf = is_pdf_file(file_path)
+        type_str = get_file_format_key(file_path)
+        if self._auto_hide_new_non_pdf and type_str != "PDF":
+            self.disabled_formats.add(type_str)
+
         folder_path = os.path.dirname(file_path)
         folder_name = os.path.basename(folder_path) or folder_path
         name = os.path.basename(file_path)
-        pdf_path = file_path + ".pdf"
-        has_pdf = os.path.exists(pdf_path)
-        status = "Bereits konvertiert" if has_pdf else "Bereit"
+
+        if is_pdf:
+            pdf_path = file_path
+            has_pdf = True
+            pages_str = get_pdf_page_count(pdf_path)
+            status = "Bereit (PDF)"
+        else:
+            pdf_path = file_path + ".pdf"
+            has_pdf = os.path.exists(pdf_path)
+            pages_str = get_pdf_page_count(pdf_path) if has_pdf else "-"
+            status = "Bereits konvertiert" if has_pdf else "Bereit"
+
         selected = True
 
         row = self.table.rowCount()
@@ -690,8 +980,10 @@ class VSCtoPDFMainWindow(QMainWindow):
         chk_item.setTextAlignment(Qt.AlignCenter)
 
         name_item = QTableWidgetItem(name)
-        name_item.setIcon(get_icon("file_code.svg"))
-        name_item.setToolTip(f"Datei: {name}\nVollständiger Pfad:\n{file_path}")
+        name_item.setData(Qt.UserRole, file_path)
+        name_item.setIcon(get_icon("file_pdf.svg" if is_pdf else "file_code.svg"))
+        kind_label = "PDF-Datei" if is_pdf else "Datei"
+        name_item.setToolTip(f"{kind_label}: {name}\nVollständiger Pfad:\n{file_path}")
 
         type_item = QTableWidgetItem(type_str)
         type_item.setTextAlignment(Qt.AlignCenter)
@@ -703,7 +995,7 @@ class VSCtoPDFMainWindow(QMainWindow):
         folder_item = QTableWidgetItem(folder_path)
         folder_item.setToolTip(f"Vollständiger Ordner-Pfad:\n{folder_path}")
 
-        pages_item = QTableWidgetItem("Ja" if has_pdf else "-")
+        pages_item = QTableWidgetItem(pages_str)
         pages_item.setTextAlignment(Qt.AlignCenter)
 
         status_item = QTableWidgetItem(status)
@@ -728,9 +1020,10 @@ class VSCtoPDFMainWindow(QMainWindow):
             "folder_name": folder_name,
             "name": name,
             "type": type_str,
+            "is_pdf": is_pdf,
             "selected": selected,
             "status": status,
-            "pages": "-" if not has_pdf else "Ja",
+            "pages": pages_str,
             "pdf_path": pdf_path if has_pdf else ""
         }
         return True
@@ -740,35 +1033,170 @@ class VSCtoPDFMainWindow(QMainWindow):
         if not selected_rows:
             return
         for r in selected_rows:
-            # Pfad ermitteln
-            path_to_remove = None
-            for p, item in self.file_items.items():
-                if item["row"] == r:
-                    path_to_remove = p
-                    break
-            if path_to_remove:
+            name_item = self.table.item(r, 1)
+            path_to_remove = name_item.data(Qt.UserRole) if name_item else None
+            if not path_to_remove:
+                for p, item in self.file_items.items():
+                    if item["row"] == r:
+                        path_to_remove = p
+                        break
+            if path_to_remove and path_to_remove in self.file_items:
                 del self.file_items[path_to_remove]
             self.table.removeRow(r)
 
-        # Zeilenindizes aktualisieren
         self._reindex_rows()
-        self.update_selection_label()
-        self.lbl_status.setText(f"{len(self.file_items)} Datei(en) in der Liste.")
+        self.rebuild_format_toggles()
+        self.apply_format_filter()
+        self._update_status_after_change()
 
     def clear_list(self):
         self.table.setRowCount(0)
         self.file_items.clear()
-        self.update_selection_label()
+        self.rebuild_format_toggles()
+        self.apply_format_filter()
         self.lbl_status.setText("Liste geleert.")
 
     def _reindex_rows(self):
         for r in range(self.table.rowCount()):
-            folder_item = self.table.item(r, 4)
             name_item = self.table.item(r, 1)
-            if folder_item and name_item:
-                p = os.path.join(folder_item.text(), name_item.text())
-                if p in self.file_items:
+            if name_item:
+                p = name_item.data(Qt.UserRole)
+                if not p:
+                    folder_item = self.table.item(r, 4)
+                    if folder_item:
+                        p = os.path.join(folder_item.text(), name_item.text())
+                if p and p in self.file_items:
                     self.file_items[p]["row"] = r
+
+    # -----------------------------------------------------------------------
+    # Dateiformat-Filter & Toggles
+    # -----------------------------------------------------------------------
+    def _save_filter_settings(self):
+        self.settings.setValue("filter/disabled_formats", sorted(self.disabled_formats))
+
+    def is_format_visible(self, item: Dict[str, Any]) -> bool:
+        return item["type"] not in self.disabled_formats
+
+    def rebuild_format_toggles(self):
+        counts: Dict[str, int] = {}
+        for it in self.file_items.values():
+            fmt = it["type"]
+            counts[fmt] = counts.get(fmt, 0) + 1
+
+        # PDF immer anzeigen, plus alle aktuell geladenen Formate und gespeicherten Deaktivierungen
+        all_formats = {"PDF"} | set(counts.keys()) | self.disabled_formats
+        sorted_formats = sorted(all_formats, key=lambda x: (0 if x == "PDF" else 1, x))
+
+        # Bestehende Chips entfernen
+        while self.filter_flow_layout.count():
+            child = self.filter_flow_layout.takeAt(0)
+            w = child.widget() if child else None
+            if w:
+                w.setParent(None)
+                w.deleteLater()
+        self.format_chips.clear()
+
+        for fmt in sorted_formats:
+            cnt = counts.get(fmt, 0)
+            is_enabled = fmt not in self.disabled_formats
+            chip = FormatToggleChip(fmt, count=cnt, checked=is_enabled, parent=self.filter_flow_widget)
+            chip.toggled.connect(self.on_format_toggled)
+            self.filter_flow_layout.addWidget(chip)
+            self.format_chips[fmt] = chip
+
+        self.filter_flow_widget.updateGeometry()
+        self.filter_group.updateGeometry()
+
+    def on_format_toggled(self, fmt: str, is_enabled: bool):
+        if is_enabled:
+            self.disabled_formats.discard(fmt)
+            if fmt != "PDF":
+                self._auto_hide_new_non_pdf = False
+        else:
+            self.disabled_formats.add(fmt)
+
+        self._save_filter_settings()
+        self.apply_format_filter()
+        self._update_status_after_change()
+
+    def enable_all_formats(self):
+        self._auto_hide_new_non_pdf = False
+        self.disabled_formats.clear()
+        self._save_filter_settings()
+        for chip in self.format_chips.values():
+            chip.setChecked(True)
+        self.apply_format_filter()
+        self._update_status_after_change()
+
+    def show_only_pdf_format(self):
+        self._auto_hide_new_non_pdf = True
+        self.disabled_formats.discard("PDF")
+        for fmt in self.format_chips.keys():
+            if fmt != "PDF":
+                self.disabled_formats.add(fmt)
+        for it in self.file_items.values():
+            if it["type"] != "PDF":
+                it["type"] in self.disabled_formats or self.disabled_formats.add(it["type"])
+        self._save_filter_settings()
+        for fmt, chip in self.format_chips.items():
+            chip.setChecked(fmt == "PDF")
+        self.apply_format_filter()
+        self._update_status_after_change()
+
+    def hide_pdf_format(self):
+        self._auto_hide_new_non_pdf = False
+        self.disabled_formats = {"PDF"}
+        self._save_filter_settings()
+        for fmt, chip in self.format_chips.items():
+            chip.setChecked(fmt != "PDF")
+        self.apply_format_filter()
+        self._update_status_after_change()
+
+    def apply_format_filter(self):
+        visible_count = 0
+        total_count = len(self.file_items)
+
+        for it in self.file_items.values():
+            visible = self.is_format_visible(it)
+            self.table.setRowHidden(it["row"], not visible)
+            if visible:
+                visible_count += 1
+
+        hidden_count = total_count - visible_count
+        if total_count == 0:
+            if self.disabled_formats:
+                hidden_fmts = ", ".join(sorted(self.disabled_formats))
+                self.lbl_filter_summary.setText(f"Ausgeblendet: {hidden_fmts}")
+                self.lbl_filter_summary.setStyleSheet("color: #f59e0b; font-size: 11px; font-weight: bold;")
+            else:
+                self.lbl_filter_summary.setText("Alle Formate aktiv")
+                self.lbl_filter_summary.setStyleSheet("color: #64748b; font-size: 11px;")
+        elif hidden_count > 0:
+            self.lbl_filter_summary.setText(
+                f"{visible_count} von {total_count} Dateien sichtbar ({hidden_count} ausgeblendet)"
+            )
+            self.lbl_filter_summary.setStyleSheet("color: #f59e0b; font-size: 11px; font-weight: bold;")
+        else:
+            self.lbl_filter_summary.setText(f"Alle {total_count} Dateien sichtbar")
+            self.lbl_filter_summary.setStyleSheet("color: #22c55e; font-size: 11px;")
+
+        self.update_selection_label()
+
+    def _update_status_after_change(self, added: Optional[int] = None):
+        total = len(self.file_items)
+        visible = sum(1 for it in self.file_items.values() if self.is_format_visible(it))
+        hidden = total - visible
+
+        if total == 0:
+            self.lbl_status.setText("Bereit – keine Dateien geladen")
+            return
+
+        parts = [f"{visible} von {total} Datei(en) sichtbar"] if hidden > 0 else [f"{total} Datei(en) in der Liste"]
+        if added is not None:
+            parts.append(f"({added} neu hinzugefügt)")
+        elif hidden > 0:
+            parts.append(f"({hidden} durch Filter ausgeblendet)")
+        self.lbl_status.setText(" ".join(parts) + ".")
 
     # -----------------------------------------------------------------------
     # Auswahl-Interaktionen
@@ -784,26 +1212,27 @@ class VSCtoPDFMainWindow(QMainWindow):
             self.update_selection_label()
 
     def select_all_for_print(self):
-        for r in range(self.table.rowCount()):
-            item = self.table.item(r, 0)
-            if item:
-                item.setCheckState(Qt.Checked)
         for it in self.file_items.values():
-            it["selected"] = True
+            if self.is_format_visible(it):
+                it["selected"] = True
+                chk = self.table.item(it["row"], 0)
+                if chk:
+                    chk.setCheckState(Qt.Checked)
         self.update_selection_label()
 
     def deselect_all_for_print(self):
-        for r in range(self.table.rowCount()):
-            item = self.table.item(r, 0)
-            if item:
-                item.setCheckState(Qt.Unchecked)
         for it in self.file_items.values():
-            it["selected"] = False
+            if self.is_format_visible(it):
+                it["selected"] = False
+                chk = self.table.item(it["row"], 0)
+                if chk:
+                    chk.setCheckState(Qt.Unchecked)
         self.update_selection_label()
 
     def update_selection_label(self):
-        count = sum(1 for it in self.file_items.values() if it["selected"])
-        total = len(self.file_items)
+        visible_items = [it for it in self.file_items.values() if self.is_format_visible(it)]
+        count = sum(1 for it in visible_items if it["selected"])
+        total = len(visible_items)
         self.lbl_selection_count.setText(f"{count} von {total} Dateien zum Drucken")
 
     # -----------------------------------------------------------------------
@@ -908,7 +1337,27 @@ class VSCtoPDFMainWindow(QMainWindow):
     # -----------------------------------------------------------------------
     def start_conversion(self):
         if not self.file_items:
-            QMessageBox.information(self, "Keine Dateien", "Bitte fügen Sie zuerst Code-Dateien oder Ordner hinzu.")
+            QMessageBox.information(self, "Keine Dateien", "Bitte fügen Sie zuerst Code- oder PDF-Dateien oder Ordner hinzu.")
+            return
+
+        visible_items = [it for it in self.file_items.values() if self.is_format_visible(it)]
+        if not visible_items:
+            QMessageBox.information(
+                self,
+                "Keine sichtbaren Dateien",
+                "Durch die aktiven Format-Toggles sind aktuell keine Dateien sichtbar.\n"
+                "Bitte aktivieren Sie mindestens ein Dateiformat."
+            )
+            return
+
+        to_convert = [it for it in visible_items if not it.get("is_pdf", False)]
+        if not to_convert:
+            QMessageBox.information(
+                self,
+                "Bereits PDF",
+                "Alle aktuell sichtbaren Dateien sind bereits PDFs – es muss nichts konvertiert werden.\n"
+                "Sie können die gewünschten PDFs direkt über „PDFs drucken“ ausdrucken."
+            )
             return
 
         footer_word = self.txt_footer.text().strip()
@@ -916,9 +1365,10 @@ class VSCtoPDFMainWindow(QMainWindow):
 
         self.btn_convert.setEnabled(False)
         self.btn_print.setEnabled(False)
+        self.filter_group.setEnabled(False)
         self.progress_bar.setValue(0)
 
-        self.worker = ConversionWorker(list(self.file_items.values()), footer_word, style_name)
+        self.worker = ConversionWorker(to_convert, footer_word, style_name)
         self.worker.progress.connect(self._on_conv_progress)
         self.worker.item_finished.connect(self._on_conv_item_finished)
         self.worker.finished_all.connect(self._on_conv_finished)
@@ -953,9 +1403,10 @@ class VSCtoPDFMainWindow(QMainWindow):
     def _on_conv_finished(self, success: int, total: int):
         self.btn_convert.setEnabled(True)
         self.btn_print.setEnabled(True)
+        self.filter_group.setEnabled(True)
         self.progress_bar.setValue(100)
         self.lbl_status.setText(f"Fertig: {success} von {total} Dateien als PDF konvertiert!")
-        QMessageBox.showinfo(
+        QMessageBox.information(
             self,
             "Konvertierung abgeschlossen",
             f"{success} von {total} Dateien wurden erfolgreich als DIN-A4 PDF im Quellordner gespeichert.\n\n"
@@ -966,13 +1417,24 @@ class VSCtoPDFMainWindow(QMainWindow):
     # Drucken (QThread)
     # -----------------------------------------------------------------------
     def start_printing(self):
-        to_print = [it for it in self.file_items.values() if it["selected"] and it["pdf_path"] and os.path.exists(it["pdf_path"])]
+        selected_visible = [
+            it for it in self.file_items.values()
+            if self.is_format_visible(it) and it["selected"] and it["pdf_path"] and os.path.exists(it["pdf_path"])
+        ]
+        to_print = []
+        seen_pdfs: Set[str] = set()
+        for it in selected_visible:
+            norm_pdf = os.path.abspath(it["pdf_path"])
+            if norm_pdf not in seen_pdfs:
+                seen_pdfs.add(norm_pdf)
+                to_print.append(it)
+
         if not to_print:
             QMessageBox.warning(
                 self,
                 "Keine druckbereiten PDFs",
-                "Es sind keine konvertierten PDFs zum Drucken ausgewählt.\n"
-                "Bitte konvertieren Sie zuerst die Dateien und wählen Sie die Checkboxen an."
+                "Es sind keine druckbereiten PDFs in den aktuell sichtbaren Zeilen ausgewählt.\n"
+                "Bitte konvertieren Sie zuerst Code-Dateien oder wählen Sie vorhandene PDFs mit den Checkboxen aus."
             )
             return
 
@@ -996,6 +1458,8 @@ class VSCtoPDFMainWindow(QMainWindow):
             return
 
         self.btn_print.setEnabled(False)
+        self.btn_convert.setEnabled(False)
+        self.filter_group.setEnabled(False)
         self.lbl_status.setText(f"Drucke {len(to_print)} Datei(en)...")
 
         self.worker = PrintingWorker(to_print, printer_name, copies, duplex)
@@ -1005,15 +1469,20 @@ class VSCtoPDFMainWindow(QMainWindow):
         self.worker.start()
 
     def _on_print_item_finished(self, item: Dict[str, Any]):
-        r = item["row"]
-        s_item = self.table.item(r, 6)
-        if s_item:
-            s_item.setText(item["status"])
+        norm_pdf = os.path.abspath(item["pdf_path"]) if item.get("pdf_path") else ""
+        for it in self.file_items.values():
+            if it["row"] == item["row"] or (norm_pdf and it.get("pdf_path") and os.path.abspath(it["pdf_path"]) == norm_pdf):
+                it["status"] = item["status"]
+                s_item = self.table.item(it["row"], 6)
+                if s_item:
+                    s_item.setText(item["status"])
 
     def _on_print_finished(self, success: int, total: int):
         self.btn_print.setEnabled(True)
+        self.btn_convert.setEnabled(True)
+        self.filter_group.setEnabled(True)
         self.lbl_status.setText(f"Druck abgeschlossen: {success} von {total} Aufträgen gesendet.")
-        QMessageBox.showinfo(
+        QMessageBox.information(
             self,
             "Druck abgeschlossen",
             f"{success} von {total} Druckaufträgen wurden erfolgreich an den Drucker übermittelt."

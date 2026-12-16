@@ -30,3 +30,6 @@ dist/
 
 # Generated output PDFs
 *.pdf
+
+# Local backups
+backups/

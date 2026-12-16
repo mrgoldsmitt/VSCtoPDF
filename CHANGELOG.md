@@ -7,6 +7,16 @@ und dieses Projekt folgt der [semantischen Versionierung](https://semver.org/lan
 
 ---
 
+## [1.2.0] - 2026-12-16
+
+### Hinzugefügt & Verbessert
+- **Direkte PDF-Unterstützung beim Laden:** Bereits vorhandene `.pdf`-Dateien werden beim Hinzufügen von Dateien oder Ordnern (inkl. Drag & Drop) ab sofort ebenfalls erkannt und inklusive Seitenzahl als druckbereit angezeigt – ideal zum nachträglichen Drucken ohne erneutes Konvertieren.
+- **Interaktive Dateiformat-Toggles (Filter):** Über übersichtliche Toggle-Schalter oberhalb der Tabelle lässt sich jederzeit festlegen, welche Dateiformate (`PDF`, `PY`, `HTML`, `CSS`, etc.) angezeigt und verarbeitet werden sollen. Enthält zudem Schnellaktionen für *„Alle ein“*, *„Nur PDF“* und *„Ohne PDF“* sowie Persistenz der Filterauswahl.
+- **Sichere Druck- & Konvertierungslogik:** PDF-Dateien werden bei der Code-Konvertierung automatisch übersprungen; beim Drucken werden nur sichtbare & ausgewählte Dateien gedruckt und doppelte PDF-Pfade dedupliziert.
+- **Fehlerbehebung:** `QMessageBox.information` statt `QMessageBox.showinfo` nach Abschluss von Konvertierung und Druck verwendet.
+
+---
+
 ## [1.1.3] - 2026-11-12
 
 ### Verbessert & Optimiert
